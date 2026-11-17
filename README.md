@@ -1,104 +1,34 @@
 # dsh-copy-txt
 
-把长文本粘贴进 DeepSeek Harness 对话框时，自动变成 `.txt` 附件，而不是撑满输入框。效果接近 ChatGPT 的「粘贴文本 → 文件卡片」。
+把粘贴进 DeepSeek Harness 的长文本转换为 `.txt` 附件。支持预览插槽时，点击已发送的 TXT 卡片可在右侧查看原文。
 
-English summary: when you paste a long plain-text clipboard into the DSH composer, this plugin intercepts the paste and attaches it as `粘贴的文本 (YYYYMMDD-HHmmss).txt` on the draft rail.
-
-## 效果
-
-粘贴一段终端日志、报错栈、配置文件或整页文档时：
-
-- 输入框保持干净，只留下你真正要说的话
-- 附件栏出现一张 txt 文件卡片（文件名带时间戳）
-- 发送后模型仍能读到完整内容
-
-短文本、图片/文件粘贴不受影响。按住 **Shift** 再粘贴，可以强制把长文本原样放进输入框。
-
-## 何时会转换
-
-默认同时满足「启用」，并且下面 **任一** 条件成立：
-
-| 条件 | 默认值 |
-| --- | --- |
-| 纯文本字符数 ≥ | 400 |
-| 纯文本行数 ≥ | 8 |
-
-不会转换的情况：
-
-- 剪贴板里已经有文件（例如复制的图片、资源管理器里的文件）
-- 当前会话不能添加附件（发送中、锁定、子代理限制等）
-- 插件已关闭
-- Shift + 粘贴（可在设置里关掉这个例外）
+Paste long text as a TXT attachment. On compatible DeepSeek Harness builds, click the sent card to preview it in the right sidebar.
 
 ## 安装
 
-把本仓库作为本地 DSH 插件包安装到当前 profile。插件面向 DeepSeek Harness 桌面版：Host 负责保存设置，内嵌 Web UI 负责拦截粘贴并显示设置页。目录里已经包含 `package.json`、`cordis.patch.yml`、Host 入口和 Web Client 入口。
+在 **设置 → 插件 → 添加插件** 中输入 `https://github.com/docker10086/dsh-copy-txt.git`。更新时替换旧安装并完全退出、重新打开 DSH。插件设置保存在包外，替换安装不会清空设置。开发时也可从同一入口选择本地仓库目录。
 
-### 方式一：链接本地目录
+## 使用
 
-在 profile 的 `package.json` 中加入：
+- 默认文本达到 **400 字符**或 **8 行**时转换为 `粘贴的文本 (YYYYMMDD-HHmmss).txt`；短文本、图片和文件粘贴维持原行为。
+- 在 **设置 → 长文本粘贴** 可开启或关闭转换、调整阈值。默认可以用 **Shift + 粘贴**让长文本直接进输入框。
+- 点击聊天里**已发送**的粘贴文件卡片可打开右侧原文，保留换行和缩进。原附件仍在时，历史卡片也可用。侧栏支持的上限是 2 MiB，不影响附件发送或存储。
 
-```json
-{
-  "dependencies": {
-    "dsh-copy-txt": "link:D:/DSH/work/dsh-copy-txt"
-  },
-  "dsh": {
-    "profile": {
-      "bundles": ["dsh-copy-txt"]
-    }
-  }
-}
+### Windows 桌面版 `0.2.2-rc.3` 的预览兼容步骤
+
+侧栏预览依赖 `conversation.chat.user.file` 插槽。若 DSH 已有这个插槽，安装插件即可。未经修改的 `0.2.2-rc.3` 缺少该插槽；可从本仓库手动执行兼容工具，传入**解包安装**中的 `@deepseek-ai/dsh-client-ui-chat` 包目录：
+
+```powershell
+node compat/dsh-chat-0.2.2-rc.3.mjs --check '<dsh-client-ui-chat 包目录>'
+node compat/dsh-chat-0.2.2-rc.3.mjs --apply '<dsh-client-ui-chat 包目录>'
 ```
 
-路径改成你 clone 后的实际位置。安装或启用后重启 DSH。
+仅在工具报告兼容时应用，随后完全退出并重新打开 DSH。工具核对版本和文件指纹，只修改聊天前端的文件卡片插槽，并在同目录备份原件。用同一命令的 `--revert` 恢复；升级 DSH 后先重新核对版本。安装时不会自动运行此工具。若缺少插槽，长文本转附件照常可用，文件卡片保持原样。
 
-### 方式二：从 GitHub 安装
+## 实现与测试
 
-```bash
-dsh plugin add https://github.com/docker10086/dsh-copy-txt.git
-```
+粘贴复用 composer 的标准附件上传和发送流程。预览使用 DSH 的右侧标签页；Host 核对当前会话内已提交的用户消息及附件引用后，才读取原文件并返回纯文本。设置保存在 `<DSH_HOME>/plugin-data/<profile>/dsh-copy-txt/config.json`，客户端在 `localStorage` 缓存最近值。
 
-或在设置 → 插件里添加该仓库地址。
-
-## 设置
-
-打开 **设置 → 长文本粘贴**：
-
-- **启用**：总开关
-- **字符数阈值** / **行数阈值**：任一达到即转换
-- **按住 Shift 原样粘贴**：需要把长文本直接贴进输入框时使用
-
-设置会写到：
-
-```
-<DSH_HOME>/plugin-data/<profile>/dsh-copy-txt/config.json
-```
-
-同时缓存在浏览器 `localStorage`，Host 暂时不可用时仍然生效。
-
-## 工作原理
-
-1. 在捕获阶段监听 `paste`，只处理落在 composer（`[data-composer-input]` / `[data-composer-card]`）上的纯文本。
-2. 超过阈值时 `preventDefault` + `stopImmediatePropagation`，阻止 Lexical 把整段文字写进草稿。
-3. 用剪贴板文本构造一个 `text/plain` 的 `File`，通过 composer 自带的隐藏 `<input type="file">` 走官方附件通道（和点「添加文件」相同），因此上传、进度、失败重试、发送凭证都复用 DSH 自己的逻辑。
-
-不修改 DSH 源码，也不替换 composer 组件。
-
-## 开发
-
-```
-dsh-copy-txt/
-  package.json
-  cordis.patch.yml
-  index.js      # Host：设置读写
-  client.js     # Web：粘贴拦截 + 设置页
-  README.md
-  LICENSE
-```
-
-`dsh.client.platform` 使用 `web`：这是桌面版内嵌 Web UI 插件的正确配置。若 profile 开启了客户端 HMR，改 `client.js` 后会随 watcher 更新；Host 改动需要重启。
-
-## 许可
+运行 `npm test` 可检查预览读取、文本完整性、附件归属和大小上限。
 
 MIT

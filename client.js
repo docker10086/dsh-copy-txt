@@ -206,8 +206,104 @@ window.__ModuleLoader__.load({
       document.head.appendChild(tag);
     }
 
+    const PREVIEW_ID = 'dsh-copy-txt/preview';
+    const PREVIEW_SLOT = 'conversation.chat.user.file';
+    const PREVIEW_PREFIX = 'dsh-resource://copy-txt/';
+    const PASTED_NAME = /^粘贴的文本(?: \(\d+\))?\s*\(\d{8}-\d{6}\)\.txt$/u;
+    const zhPreview = {
+      open: '在右侧预览', loading: '正在加载文本…', missing: '附件已不存在或不可读取。',
+      large: '该文件超过 2 MB，侧栏暂不支持预览。', failed: '文本加载失败。', retry: '重试',
+    };
+    const enPreview = {
+      open: 'Preview in sidebar', loading: 'Loading text…', missing: 'This attachment is no longer available.',
+      large: 'This file exceeds the 2 MB preview limit.', failed: 'Could not load the text.', retry: 'Retry',
+    };
+
+    function previewAddress(seq, file) {
+      return `${PREVIEW_PREFIX}${seq}/${file.attachmentId.slice('sha256:'.length)}/${encodeURIComponent(file.name)}`;
+    }
+
+    function parsePreviewAddress(address) {
+      if (!address.startsWith(PREVIEW_PREFIX)) return null;
+      const match = /^(\d+)\/([a-f0-9]{64})\/([^/]+)$/u.exec(address.slice(PREVIEW_PREFIX.length));
+      if (!match || !Number.isSafeInteger(Number(match[1]))) return null;
+      try {
+        const name = decodeURIComponent(match[3]);
+        return PASTED_NAME.test(name) ? { seq: match[1], id: `sha256:${match[2]}`, name } : null;
+      } catch { return null; }
+    }
+
+    function PastedFileCard({ card, file, messageSeq, openPreview, t }) {
+      const [failed, setFailed] = React.useState(false);
+      if (!PASTED_NAME.test(file.name) || !/^sha256:[a-f0-9]{64}$/u.test(file.attachmentId)) return card;
+      return el('button', {
+        type: 'button', className: card.props.className, 'data-copy-txt-preview': '',
+        title: `${t('open')}：${file.name}`, 'aria-label': `${t('open')}：${file.name}`,
+        style: { cursor: 'pointer', color: 'inherit', font: 'inherit', textAlign: 'start' },
+        onClick: () => {
+          try { openPreview(previewAddress(messageSeq, file)); setFailed(false); }
+          catch { setFailed(true); }
+        },
+      }, card.props.children, failed ? el('span', { role: 'alert' }, t('failed')) : null);
+    }
+
+    function PastedTextPreview({ useTabInfo, sessionId, t }) {
+      const { tab } = useTabInfo();
+      const address = tab.contentId;
+      const [attempt, retry] = React.useReducer(value => value + 1, 0);
+      const [result, setResult] = React.useState(null);
+      React.useEffect(() => {
+        const input = parsePreviewAddress(address);
+        if (!input) return;
+        const controller = new AbortController();
+        const params = new URLSearchParams({ session: sessionId, ...input });
+        const commit = value => {
+          if (!controller.signal.aborted) setResult({ address, attempt, ...value });
+        };
+        void (async () => {
+          try {
+            const response = await fetch(`api/copy-txt-preview?${params}`, {
+              credentials: 'same-origin', signal: controller.signal,
+            });
+            if (!response.ok) commit({ error: response.status === 404 ? 'missing' : response.status === 413 ? 'large' : 'failed' });
+            else commit({ text: await response.text() });
+          } catch { commit({ error: 'failed' }); }
+        })();
+        return () => controller.abort();
+      }, [address, sessionId, attempt]);
+      const current = result?.address === address && result.attempt === attempt ? result : null;
+      return el('div', { style: { height: '100%', minHeight: 0, overflow: 'auto', color: 'var(--dsw-alias-label-primary)' } },
+        !parsePreviewAddress(address) ? el('p', { role: 'alert', style: { padding: 16 } }, t('missing')) :
+        !current ? el('p', { role: 'status', style: { padding: 16 } }, t('loading')) :
+        current.error ? el('div', { role: 'alert', style: { padding: 16 } }, t(current.error),
+          current.error === 'failed' && el('button', { type: 'button', onClick: retry, style: { marginInlineStart: 12 } }, t('retry'))) :
+        el('pre', { style: { margin: 0, padding: 16, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: '13px/1.6 ui-monospace, monospace', tabSize: 4 } }, current.text));
+    }
+
+    function installPreview(ctx) {
+      ctx.inject(['sidebarRightTabs', 'sidebarRight', 'locale'], scope => {
+        scope.effect(() => scope.locale.register('copyTxtPreview', { zh: zhPreview, en: enPreview }));
+        scope.effect(() => scope.sidebarRightTabs.register({
+          id: PREVIEW_ID, kind: 'copy-txt-preview', patterns: ['dsh-resource://copy-txt/**'],
+          canOpen: address => parsePreviewAddress(address) !== null,
+          title: address => parsePreviewAddress(address)?.name ?? 'TXT',
+        }));
+        scope.effect(() => scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register({
+          name: 'sidebar.right.pane.tab', key: PREVIEW_ID, locale: 'copyTxtPreview',
+          inject: sessionId => ({ sessionId }),
+        }, PastedTextPreview)));
+        scope.effect(() => scope.slots.inject(PREVIEW_SLOT, () => scope.slots.register({
+          name: PREVIEW_SLOT, id: 'copy-txt-preview', locale: 'copyTxtPreview',
+          select: ({ file, messageSeq }) => (Number.isSafeInteger(messageSeq) && messageSeq >= 0 &&
+            PASTED_NAME.test(file.name) && /^sha256:[a-f0-9]{64}$/u.test(file.attachmentId) ? true : null),
+          inject: () => ({ openPreview: address => scope.sidebarRight.openResource(address, { destination: 'sidebar' }) }),
+        }, PastedFileCard)));
+      });
+    }
+
     function apply(ctx) {
       ensureCss();
+      installPreview(ctx);
       const store = createStore(readLocal());
 
       async function loadRemote() {

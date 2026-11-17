@@ -12,6 +12,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { installPreviewRoute } from "./preview-host.js";
 
 export const name = "dsh-copy-txt";
 export const inject = ["webServer"];
@@ -145,6 +146,7 @@ async function writeSettings(next) {
 }
 
 export function apply(ctx) {
+  ctx.inject(["connection", "sessionQuery", "attachments"], installPreviewRoute);
   ctx.effect(() => ctx.webServer.register({
     kind: "exact",
     path: "/copy-txt/settings",

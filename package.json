@@ -1,6 +1,6 @@
 {
   "name": "dsh-copy-txt",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Paste long text into the DeepSeek Harness composer as a .txt attachment instead of flooding the input box — ChatGPT-style.",
   "keywords": [
     "dsh",
@@ -23,11 +23,18 @@
     ".": "./index.js",
     "./client": "./client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
   },
+  "scripts": { "test": "node --test" },
   "files": [
     "index.js",
     "client.js",
+    "preview-host.js",
+    "compat",
+    "locale/*.json",
+    "icon.svg",
     "cordis.patch.yml",
     "README.md",
     "LICENSE"
@@ -42,7 +49,9 @@
     "client": {
       "inject": [
         "@deepseek-ai/dsh-client-ui-settings",
-        "@deepseek-ai/dsh-client-ui-conversation"
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
       ],
       "platform": "web"
     }
