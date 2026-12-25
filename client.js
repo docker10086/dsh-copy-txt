@@ -34,6 +34,7 @@ window.__ModuleLoader__.load({
       ".dsh-ctx-input:focus{outline:none;border-color:var(--dsw-alias-brand-primary);}",
       ".dsh-ctx-check{width:16px;height:16px;accent-color:var(--dsw-alias-state-business-primary);cursor:pointer;}",
       ".dsh-ctx-checkText{font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary);cursor:pointer;display:inline-flex;align-items:center;gap:8px;}",
+      '[data-message-attachments] span[title^="粘贴的文本"][title$=".txt"]{cursor:pointer;}',
     ].join("\n");
 
     function clampInt(value, min, max, fallback) {
@@ -280,6 +281,61 @@ window.__ModuleLoader__.load({
         el('pre', { style: { margin: 0, padding: 16, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: '13px/1.6 ui-monospace, monospace', tabSize: 4 } }, current.text));
     }
 
+    function getReactFiber(node) {
+      if (!node || typeof node !== 'object') return null;
+      const keys = Object.keys(node);
+      for (let i = 0; i < keys.length; i++) {
+        if (keys[i].startsWith('__reactFiber$') || keys[i].startsWith('__reactInternalInstance$')) {
+          return node[keys[i]];
+        }
+      }
+      return null;
+    }
+
+    function resolvePastedFileFromCard(card) {
+      const title = card.getAttribute('title') || '';
+      if (!PASTED_NAME.test(title)) return null;
+      let fiber = getReactFiber(card);
+      if (!fiber) return null;
+
+      let fileIndex = null;
+      if (typeof fiber.key === 'string' && fiber.key.startsWith('file:')) {
+        const parsed = Number(fiber.key.slice(5));
+        if (Number.isInteger(parsed) && parsed >= 0) fileIndex = parsed;
+      }
+
+      let file = null;
+      let messageSeq = null;
+      let hops = 0;
+      while (fiber && hops < 40) {
+        const props = fiber.memoizedProps;
+        if (props && typeof props === 'object') {
+          if (file === null && props.content && Array.isArray(props.content.attachments)) {
+            const list = props.content.attachments;
+            const candidate = fileIndex !== null && list[fileIndex]?.type === 'file'
+              ? list[fileIndex].file
+              : list.find(item => item?.type === 'file' && item.file?.name === title)?.file;
+            if (candidate && PASTED_NAME.test(candidate.name) && /^sha256:[a-f0-9]{64}$/u.test(candidate.attachmentId)) {
+              file = candidate;
+            }
+          }
+          if (messageSeq === null) {
+            if (Number.isSafeInteger(props.messageSeq) && props.messageSeq >= 0) {
+              messageSeq = props.messageSeq;
+            } else if (props.node && (props.node.kind === 'user' || props.node.kind === 'steering') &&
+                Number.isSafeInteger(props.node.data?.seq) && props.node.data.seq >= 0) {
+              messageSeq = props.node.data.seq;
+            }
+          }
+        }
+        if (file !== null && messageSeq !== null) break;
+        fiber = fiber.return;
+        hops++;
+      }
+
+      return file !== null && messageSeq !== null ? { file, messageSeq } : null;
+    }
+
     function installPreview(ctx) {
       ctx.inject(['sidebarRightTabs', 'sidebarRight', 'locale'], scope => {
         scope.effect(() => scope.locale.register('copyTxtPreview', { zh: zhPreview, en: enPreview }));
@@ -298,6 +354,27 @@ window.__ModuleLoader__.load({
             PASTED_NAME.test(file.name) && /^sha256:[a-f0-9]{64}$/u.test(file.attachmentId) ? true : null),
           inject: () => ({ openPreview: address => scope.sidebarRight.openResource(address, { destination: 'sidebar' }) }),
         }, PastedFileCard)));
+        // Fallback for DSH builds without the conversation.chat.user.file slot (e.g. 0.3.0-rc.5 / packed app.asar).
+        scope.effect(() => {
+          const openFromCard = event => {
+            const target = event.target instanceof Element ? event.target : event.target?.parentElement;
+            if (!target) return;
+            if (target.closest('[data-copy-txt-preview]')) return;
+            const container = target.closest('[data-message-attachments]');
+            if (!container) return;
+            const card = target.closest('span[title]');
+            if (!card || !container.contains(card)) return;
+            const resolved = resolvePastedFileFromCard(card);
+            if (!resolved) return;
+            try {
+              scope.sidebarRight.openResource(previewAddress(resolved.messageSeq, resolved.file), { destination: 'sidebar' });
+            } catch (error) {
+              console.warn('[dsh-copy-txt] fallback preview open failed', error);
+            }
+          };
+          document.addEventListener('click', openFromCard);
+          return () => document.removeEventListener('click', openFromCard);
+        }, 'dsh-copy-txt: fallback preview click');
       });
     }
 
